@@ -678,13 +678,11 @@ static int stm32_ospi_write_enable(struct flash_stm32_ospi_data *dev_data,
 						: SPI_NOR_DUMMY_REG_OCTAL;
 	} else {
 		s_command.Instruction = SPI_NOR_CMD_RDSR;
-		/* force 1-line DataMode for any non-OSPI transfer */
+		/* RDSR has no address phase in SPI/DUAL/QUAD modes. */
 		s_command.InstructionMode = HAL_OSPI_INSTRUCTION_1_LINE;
-		s_command.AddressMode = HAL_OSPI_ADDRESS_1_LINE;
+		s_command.AddressMode = HAL_OSPI_ADDRESS_NONE;
 		s_command.DataMode = HAL_OSPI_DATA_1_LINE;
 		s_command.DummyCycles = 0;
-
-		/* DummyCycles remains 0 */
 	}
 	s_command.NbData = (nor_rate == OSPI_DTR_TRANSFER) ? 2U : 1U;
 	s_command.Address = 0U;
@@ -2098,8 +2096,21 @@ static int spi_nor_process_bfp(const struct device *dev,
 	addr_mode = jesd216_bfp_addrbytes(bfp);
 	spi_nor_process_bfp_addrbytes(dev, addr_mode);
 	LOG_DBG("Address width: %u Bytes", data->address_width);
+
+	if (DT_INST_NODE_HAS_PROP(0, enter_4byte_addr) && (data->address_width == 4U)) {
+		uint8_t enter_4ba = DT_INST_PROP(0, enter_4byte_addr);
+
+		if (enter_4ba & 0x3) {
+			if (stm32_ospi_program_addr_4b(dev, enter_4ba & 0x2)) {
+				LOG_ERR("Unable to enter 4B mode from DTS.");
+				return -EIO;
+			}
+		}
+	}
+
 	/* 4 Byte Address Mode has to be explicitly enabled for Winbond Flash */
-	if (addr_mode == JESD216_SFDP_BFP_DW1_ADDRBYTES_VAL_3B4B) {
+	if (!DT_INST_NODE_HAS_PROP(0, enter_4byte_addr) &&
+	    (addr_mode == JESD216_SFDP_BFP_DW1_ADDRBYTES_VAL_3B4B)) {
 		struct jesd216_bfp_dw16 dw16;
 
 		if (jesd216_bfp_decode_dw16(php, bfp, &dw16) == 0) {
@@ -2707,3 +2718,141 @@ static void flash_stm32_ospi_irq_config_func(const struct device *dev)
 		    flash_stm32_ospi_isr, DEVICE_DT_INST_GET(0), 0);
 	irq_enable(DT_IRQN(STM32_OSPI_NODE));
 }
+/* ============================================================================
+ * Zephyr Shell Commands for OSPI Flash Status Register
+ * ============================================================================ */
+
+#include <zephyr/shell/shell.h>
+#include <stdlib.h>
+
+#define OSPI_FLASH_DEV DEVICE_DT_INST_GET(0)
+
+static int cmd_ospi_get_sr(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+
+	const struct device *dev = OSPI_FLASH_DEV;
+	const struct flash_stm32_ospi_config *dev_cfg = dev->config;
+	uint8_t status_reg = 0;
+	int reg_num;
+	int ret;
+
+	reg_num = atoi(argv[1]);
+	if (reg_num < 1 || reg_num > 3) {
+		shell_error(sh, "Invalid register number: %d. Must be 1, 2, or 3.", reg_num);
+		return -EINVAL;
+	}
+
+	ospi_lock_thread(dev);
+
+	OSPI_RegularCmdTypeDef cmd = ospi_prepare_cmd(OSPI_SPI_MODE, OSPI_STR_TRANSFER);
+
+	switch (reg_num) {
+	case 1:
+		cmd.Instruction = SPI_NOR_CMD_RDSR;
+		break;
+	case 2:
+		cmd.Instruction = SPI_NOR_CMD_RDSR2;
+		break;
+	case 3:
+		cmd.Instruction = SPI_NOR_CMD_RDSR3;
+		break;
+	}
+
+	cmd.InstructionMode = HAL_OSPI_INSTRUCTION_1_LINE;
+	cmd.AddressMode = HAL_OSPI_ADDRESS_NONE;
+	cmd.DataMode = HAL_OSPI_DATA_1_LINE;
+	cmd.DummyCycles = 0;
+	cmd.NbData = 1;
+
+	ret = ospi_read_access(dev, &cmd, &status_reg, 1);
+	if (ret != 0) {
+		shell_error(sh, "Failed to read status register %d: %d", reg_num, ret);
+		ospi_unlock_thread(dev);
+		return ret;
+	}
+
+	ospi_unlock_thread(dev);
+
+	shell_print(sh, "Status Register %d: 0x%02x (%s)", reg_num, status_reg,
+		    (dev_cfg->data_mode == OSPI_OPI_MODE) ? "OPI mode" : "SPI mode");
+
+	if (reg_num == 1) {
+		shell_print(sh, "  Bit 0 (WIP):  %s", (status_reg & 0x01) ? "Busy" : "Ready");
+		shell_print(sh, "  Bit 1 (WEL):  %s", (status_reg & 0x02) ? "Write Enabled" : "Write Disabled");
+		shell_print(sh, "  Bit 2 (BP0):  %d", (status_reg >> 2) & 0x01);
+		shell_print(sh, "  Bit 3 (BP1):  %d", (status_reg >> 3) & 0x01);
+		shell_print(sh, "  Bit 4 (BP2):  %d", (status_reg >> 4) & 0x01);
+		shell_print(sh, "  Bit 5 (TB):   %d", (status_reg >> 5) & 0x01);
+		shell_print(sh, "  Bit 6 (SEC):  %d", (status_reg >> 6) & 0x01);
+		shell_print(sh, "  Bit 7 (SRP):  %d", (status_reg >> 7) & 0x01);
+	}
+
+	return 0;
+}
+
+static int cmd_ospi_get_all_sr(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	const struct device *dev = OSPI_FLASH_DEV;
+	uint8_t sr1 = 0, sr2 = 0, sr3 = 0;
+	int ret;
+
+	ospi_lock_thread(dev);
+
+	OSPI_RegularCmdTypeDef cmd = ospi_prepare_cmd(OSPI_SPI_MODE, OSPI_STR_TRANSFER);
+
+	cmd.Instruction = SPI_NOR_CMD_RDSR;
+	cmd.InstructionMode = HAL_OSPI_INSTRUCTION_1_LINE;
+	cmd.AddressMode = HAL_OSPI_ADDRESS_NONE;
+	cmd.DataMode = HAL_OSPI_DATA_1_LINE;
+	cmd.DummyCycles = 0;
+	cmd.NbData = 1;
+	ret = ospi_read_access(dev, &cmd, &sr1, 1);
+	if (ret != 0) {
+		goto err;
+	}
+
+	cmd.Instruction = SPI_NOR_CMD_RDSR2;
+	ret = ospi_read_access(dev, &cmd, &sr2, 1);
+	if (ret != 0) {
+		goto err;
+	}
+
+	cmd.Instruction = SPI_NOR_CMD_RDSR3;
+	ret = ospi_read_access(dev, &cmd, &sr3, 1);
+	if (ret != 0) {
+		goto err;
+	}
+
+	ospi_unlock_thread(dev);
+
+	shell_print(sh, "=== OSPI Flash Status Registers ===");
+	shell_print(sh, "SR1: 0x%02x", sr1);
+	shell_print(sh, "SR2: 0x%02x", sr2);
+	shell_print(sh, "SR3: 0x%02x", sr3);
+	shell_print(sh, "===================================");
+
+	return 0;
+
+err:
+	shell_error(sh, "Failed to read status registers: %d", ret);
+	ospi_unlock_thread(dev);
+	return ret;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(
+	sub_ospi_sr,
+	SHELL_CMD_ARG(get, NULL,
+		"Read a specific status register\n"
+		"Usage: ospi_sr get <1|2|3>",
+		cmd_ospi_get_sr, 2, 0),
+	SHELL_CMD(all, NULL,
+		"Read all status registers (SR1, SR2, SR3)",
+		cmd_ospi_get_all_sr),
+	SHELL_SUBCMD_SET_END
+);
+
+SHELL_CMD_REGISTER(ospi_sr, &sub_ospi_sr, "OSPI Flash Status Register commands", NULL);

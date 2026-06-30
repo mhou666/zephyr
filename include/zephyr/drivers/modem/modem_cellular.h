@@ -121,8 +121,8 @@ struct modem_cellular_data {
 	/* UART backend */
 	struct modem_pipe *uart_pipe;
 	struct modem_backend_uart uart_backend;
-	uint8_t uart_backend_receive_buf[CONFIG_MODEM_CELLULAR_UART_BUFFER_SIZES];
-	uint8_t uart_backend_transmit_buf[CONFIG_MODEM_CELLULAR_UART_BUFFER_SIZES];
+	uint8_t *uart_backend_receive_buf;
+	uint8_t *uart_backend_transmit_buf;
 	uint32_t original_baudrate;
 
 	/* CMUX */

@@ -202,6 +202,18 @@
 			clocks = <&rcc STM32_CLOCK(APB4, 26)>;
 			status = "disabled";
 		};
+
+		i2c5: i2c@40006400 {
+			compatible = "st,stm32-i2c-v2";
+			clock-frequency = <I2C_BITRATE_STANDARD>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x40006400 0x400>;
+			clocks = <&rcc STM32_CLOCK(APB1, 25)>;
+			interrupts = <157 0>, <158 0>;
+			interrupt-names = "event", "error";
+			status = "disabled";
+		};
 	};
 
 	/* D1 domain, AXI SRAM (128KB with shared ITCM 192KB as `TCM_AXI_SHARED` is `000`) */

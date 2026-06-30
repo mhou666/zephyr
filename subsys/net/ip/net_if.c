@@ -6211,7 +6211,7 @@ void net_if_carrier_on(struct net_if *iface)
 	if (!net_if_flag_test_and_set(iface, NET_IF_LOWER_UP)) {
 		update_operational_state(iface);
 	}
-
+	net_if_up(iface);
 	net_if_unlock(iface);
 }
 
@@ -6226,7 +6226,7 @@ void net_if_carrier_off(struct net_if *iface)
 	if (net_if_flag_test_and_clear(iface, NET_IF_LOWER_UP)) {
 		update_operational_state(iface);
 	}
-
+	net_if_down(iface);
 	net_if_unlock(iface);
 }
 

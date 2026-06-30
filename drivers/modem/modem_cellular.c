@@ -2453,6 +2453,9 @@ static void modem_cellular_init_apn(struct modem_cellular_data *data)
 				       modem_cellular_chat_callback_handler);
 }
 
+void init_nocache_heap(void);
+void *alloc_nocache_heap(size_t size);
+
 int modem_cellular_init(const struct device *dev)
 {
 	struct modem_cellular_data *data = (struct modem_cellular_data *)dev->data;
@@ -2464,6 +2467,7 @@ int modem_cellular_init(const struct device *dev)
 	__ASSERT_NO_MSG(config->vendor->scripts.init != NULL);
 	__ASSERT_NO_MSG(config->vendor->scripts.dial != NULL);
 
+	init_nocache_heap();
 	k_mutex_init(&data->api_lock);
 	k_work_init_delayable(&data->timeout_work, modem_cellular_timeout_handler);
 	k_work_init(&data->event_dispatch_work, modem_cellular_event_dispatch_handler);
@@ -2518,15 +2522,18 @@ int modem_cellular_init(const struct device *dev)
 		gpio_pin_configure_dt(&config->dtr_gpio, GPIO_OUTPUT_INACTIVE);
 		dtr_gpio = &config->dtr_gpio;
 	}
-
+	void *uart_backend_receive_buf_ptr = alloc_nocache_heap(CONFIG_MODEM_CELLULAR_UART_BUFFER_SIZES);
+	void *uart_backend_transmit_buf_ptr = alloc_nocache_heap(CONFIG_MODEM_CELLULAR_UART_BUFFER_SIZES);
+	data->uart_backend_receive_buf = uart_backend_receive_buf_ptr;
+	data->uart_backend_transmit_buf = uart_backend_transmit_buf_ptr;
 	{
 		const struct modem_backend_uart_config uart_backend_config = {
 			.uart = config->uart,
 			.dtr_gpio = dtr_gpio,
 			.receive_buf = data->uart_backend_receive_buf,
-			.receive_buf_size = ARRAY_SIZE(data->uart_backend_receive_buf),
+			.receive_buf_size = CONFIG_MODEM_CELLULAR_UART_BUFFER_SIZES,
 			.transmit_buf = data->uart_backend_transmit_buf,
-			.transmit_buf_size = ARRAY_SIZE(data->uart_backend_transmit_buf),
+			.transmit_buf_size = CONFIG_MODEM_CELLULAR_UART_BUFFER_SIZES,
 		};
 
 		data->uart_pipe = modem_backend_uart_init(&data->uart_backend,
@@ -2615,4 +2622,23 @@ int modem_cellular_init(const struct device *dev)
 	modem_cellular_init_apn(data);
 
 	return pm_device_driver_init(dev, modem_cellular_pm_action);
+}
+
+#include <zephyr/sys/sys_heap.h>
+#include <zephyr/devicetree.h>
+
+#define NOCACHE_HEAP_SIZE  (32 * 1024)
+
+static uint8_t nocache_heap_mem[NOCACHE_HEAP_SIZE] __attribute__((section(".nocache")));
+
+static struct sys_heap my_nocache_heap;
+
+void init_nocache_heap(void)
+{
+    sys_heap_init(&my_nocache_heap, nocache_heap_mem, NOCACHE_HEAP_SIZE);
+}
+
+void *alloc_nocache_heap(size_t size)
+{
+    return sys_heap_alloc(&my_nocache_heap, size);
 }
